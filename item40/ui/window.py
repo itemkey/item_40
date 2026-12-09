@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..i18n import tr
+from ..pinterest import TOOL_ID as PINTEREST_TOOL_ID
 from ..registry import builtin_tools
+from ..social_photos import TOOL_ID as SOCIAL_PHOTOS_TOOL_ID
 from ..telegram import TOOL_ID as TELEGRAM_TOOL_ID
 from ..youtube import TOOL_ID
 from .pages import CatalogPage, JobsPage, SettingsPage
@@ -163,7 +165,7 @@ class MainWindow(QMainWindow):
             self.tool_views[TOOL_ID].shutdown()
         if TELEGRAM_TOOL_ID in self.tool_views:
             self.tool_views[TELEGRAM_TOOL_ID].shutdown()
-        for key in ("files.convert", "soundcloud.download", "tiktok.download"):
+        for key in ("files.convert", "soundcloud.download", "tiktok.download", PINTEREST_TOOL_ID, SOCIAL_PHOTOS_TOOL_ID):
             if key in self.tool_views:
                 self.tool_views[key].shutdown()
         self.manager.shutdown()

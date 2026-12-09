@@ -1,9 +1,13 @@
 import pytest
+from PIL import Image
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from item40.domain import JobRequest
 from item40.jobs import JobManager
+from item40.pinterest import TOOL_ID as PINTEREST_TOOL_ID
+from item40.pinterest import ImagePin
+from item40.social_photos import TOOL_ID as SOCIAL_PHOTOS_TOOL_ID
 from item40.storage import Store
 from item40.telegram import TOOL_ID as TELEGRAM_TOOL_ID
 from item40.telegram import Emoji, EmojiPack
@@ -55,7 +59,30 @@ def test_catalog_navigation_and_no_results(qtbot, tmp_path):
     window.close()
 
 
-@pytest.mark.parametrize("tool_id", [TOOL_ID, TIKTOK_TOOL_ID])
+def test_social_photo_tool_exports_a_folder_and_reports_bad_files(qtbot, tmp_path):
+    sources = tmp_path / "source photos"
+    sources.mkdir()
+    Image.new("RGB", (1920, 1080), "blue").save(sources / "01.png")
+    (sources / "02.png").write_bytes(b"corrupt")
+    (sources / "notes.txt").write_text("ignored", encoding="utf-8")
+    output = tmp_path / "results"
+
+    window = make_window(qtbot, tmp_path)
+    window.store.set_setting("social_photos_output_dir", str(output))
+    window.open_tool(SOCIAL_PHOTOS_TOOL_ID)
+    page = window.tool_views[SOCIAL_PHOTOS_TOOL_ID]
+    page.add_files([sources])
+    assert page.files.topLevelItemCount() == 2
+    assert page.profile.currentData() == "instagram-feed"
+    QTest.mouseClick(page.run_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: page.saved == 1 and page.failed == 1 and page.work is None, timeout=10000)
+    with Image.open(output / "01_instagram-feed.jpg") as image:
+        assert image.size == (1080, 608)
+    assert len(list(output.iterdir())) == 1
+    window.close()
+
+
+@pytest.mark.parametrize("tool_id", [TOOL_ID, TIKTOK_TOOL_ID, PINTEREST_TOOL_ID])
 def test_video_download_cancel_and_send_completed_file_to_transcription(qtbot, tmp_path, monkeypatch, tool_id):
     window = make_window(qtbot, tmp_path)
     window.open_tool(tool_id)
@@ -118,6 +145,36 @@ def test_closing_window_cleans_up_tiktok_download(qtbot, tmp_path):
     work = page.work_dir
     window.close()
     assert not work.exists()
+
+
+def test_pinterest_image_options_and_destination(qtbot, tmp_path, monkeypatch):
+    window = make_window(qtbot, tmp_path)
+    window.store.set_setting("pinterest_download_dir", str(tmp_path))
+    window.open_tool(PINTEREST_TOOL_ID)
+    page = window.tool_views[PINTEREST_TOOL_ID]
+    assert page.directory.text() == str(tmp_path)
+
+    image = ImagePin("Пин", "https://i.pinimg.com/originals/image.webp")
+    page.finish("inspected", image=image)
+    assert page.advanced.isHidden() and page.kind.isHidden()
+    assert page.download_button.isEnabled()
+    requests = []
+    monkeypatch.setattr(page, "start_task", requests.append)
+    page.start_download()
+    assert requests == [(image, None, page.work_dir)]
+    incoming = page.work_dir / "source.webp"
+    incoming.write_bytes(b"complete file")
+    (tmp_path / "Пин.webp").write_bytes(b"existing file")
+    page.finish("downloaded", source=incoming, readable_audio=False)
+    assert page.result == tmp_path / "Пин_2.webp"
+    assert (tmp_path / "Пин.webp").read_bytes() == b"existing file"
+    assert page.transcribe_button.isHidden()
+
+    page.link.setText("https://www.pinterest.com/pin/123456789/")
+    assert page.image is None and page.result is None
+    page.load_formats(Video("Видео", 2, [Stream("mp4", "mp4", "h264", "aac", 640, 360, 30, None, None)]), [])
+    assert not page.advanced.isHidden() and not page.kind.isHidden()
+    window.close()
 
 
 def test_telegram_selection_partial_download_retry_and_cancel(qtbot, tmp_path, monkeypatch):

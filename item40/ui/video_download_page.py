@@ -29,7 +29,8 @@ from .widgets import button, heading, label, panel
 
 
 class VideoDownloadPage(QWidget):
-    def __init__(self, context, *, service, link_placeholder, parse_url, task_worker):
+    def __init__(self, context, *, service, link_placeholder, parse_url, task_worker,
+                 subtitle=None, link_label=None, lookup_label=None, components_hint=None):
         super().__init__()
         self.context = context
         self.service = service
@@ -43,6 +44,7 @@ class VideoDownloadPage(QWidget):
         self.cancel_time = None
         self.work_dir = None
         self.video = None
+        self.image = None
         self.muxers = []
         self.result = None
         self.dead_since = None
@@ -51,24 +53,25 @@ class VideoDownloadPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
-        layout.addWidget(heading(tr('Скачать с {0}', service), tr('Видео или аудио по ссылке на ролик.')))
+        layout.addWidget(heading(tr('Скачать с {0}', service), subtitle or tr('Видео или аудио по ссылке на ролик.')))
 
         frame, link_panel = panel()
         self.link = QLineEdit(placeholderText=link_placeholder)
-        self.link.setAccessibleName(tr('Ссылка на ролик {0}', service))
+        self.link.setAccessibleName(link_label or tr('Ссылка на ролик {0}', service))
         self.link.returnPressed.connect(self.lookup)
         self.link.textChanged.connect(self.reset_link)
-        self.lookup_button = button(tr('Загрузить форматы'), "search", callback=self.lookup)
+        self.lookup_button = button(lookup_label or tr('Загрузить форматы'), "search", callback=self.lookup)
         row = QHBoxLayout()
         row.addWidget(self.link, 1)
         row.addWidget(self.lookup_button)
         link_panel.addLayout(row)
-        link_panel.addWidget(label(tr('При первом использовании приложение скачает компоненты (около 166 МБ).'),
-                                   "muted", True))
+        link_panel.addWidget(label(components_hint or tr(
+            'При первом использовании приложение скачает компоненты (около 166 МБ).'), "muted", True))
         layout.addWidget(frame)
 
         self.options, format_panel = panel()
         self.title = label("", "sectionTitle", True)
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
         format_panel.addWidget(self.title)
         self.advanced = QCheckBox(tr('Расширенный режим'))
         format_panel.addWidget(self.advanced)
@@ -138,6 +141,7 @@ class VideoDownloadPage(QWidget):
 
     def reset_link(self):
         self.video = None
+        self.image = None
         self.options.hide()
         self.result = None
         self.result_controls.hide()
@@ -156,6 +160,7 @@ class VideoDownloadPage(QWidget):
         self.start_task()
 
     def load_formats(self, video, muxers):
+        self.image = None
         self.video = video
         self.title.setText(video.title)
         self.kind.model().item(0).setEnabled(any(s.video for s in video.streams))
@@ -190,6 +195,13 @@ class VideoDownloadPage(QWidget):
         self.set_presets()
         self.options.show()
 
+    def load_image(self, image):
+        self.video = None
+        self.image = image
+        self.title.setText(image.title)
+        self.update_options()
+        self.options.show()
+
     def set_presets(self):
         self.format.clear()
         presets = AUDIO_FORMATS if self.kind.currentData() == "audio" else VIDEO_FORMATS
@@ -218,6 +230,7 @@ class VideoDownloadPage(QWidget):
     def update_options(self):
         advanced = self.advanced.isChecked()
         convert = advanced and self.advanced_kind.currentData() == "convert"
+        self.advanced.setVisible(self.image is None)
         for widget, visible in (
             (self.kind, not advanced), (self.advanced_kind, advanced), (self.format, not advanced),
             (self.stream, advanced and not convert), (self.muxer, convert),
@@ -225,14 +238,17 @@ class VideoDownloadPage(QWidget):
             (self.quality, bool(self.video_codec.currentData()) if convert
              else not advanced and self.kind.currentData() == "video"),
         ):
-            self.form.setRowVisible(widget, visible)
-        self.download_button.setEnabled(self.video is not None and self.selection() is not None)
+            self.form.setRowVisible(widget, self.image is None and visible)
+        self.download_button.setEnabled(self.image is not None or
+                                        (self.video is not None and self.selection() is not None))
 
     def selection(self):
+        if self.video is None:
+            return None
         height = self.quality.currentData()
         if not self.advanced.isChecked():
             output = self.format.currentData()
-            if output and self.video and not self.video.has_audio:
+            if output and not self.video.has_audio:
                 output = replace(output, audio="")
             return Selection(format=output, height=height) if output and (output.video or output.audio) else None
         if self.advanced_kind.currentData() == "stream":
@@ -252,7 +268,8 @@ class VideoDownloadPage(QWidget):
             self.context.store.set_setting(self.directory_setting, path)
 
     def start_download(self):
-        if self.process is not None or self.video is None or (selection := self.selection()) is None:
+        selection = self.selection()
+        if self.process is not None or (self.image is None and selection is None):
             return
         try:
             destination = Path(self.directory.text()).resolve()
@@ -261,7 +278,7 @@ class VideoDownloadPage(QWidget):
         except OSError as error:
             self.status.setText(tr('Не удалось подготовить папку для сохранения. {0}', error))
             return
-        self.start_task((self.video, selection, self.work_dir))
+        self.start_task((self.image or self.video, selection, self.work_dir))
 
     def start_task(self, request=None):
         self.result_controls.hide()
@@ -322,7 +339,7 @@ class VideoDownloadPage(QWidget):
         self.status.setToolTip(values.get("detail", ""))
         if kind == "downloaded":
             try:
-                self.result = save_download(values["source"], self.video.title)
+                self.result = save_download(values["source"], (self.image or self.video).title)
             except OSError as error:
                 self.status.setText(tr('Не удалось сохранить файл. {0}', error))
             else:
@@ -334,7 +351,10 @@ class VideoDownloadPage(QWidget):
                 if not self.isVisible():
                     self.context.show_notice(self.status.text())
         elif kind == "inspected":
-            self.load_formats(values["video"], values["muxers"])
+            if "image" in values:
+                self.load_image(values["image"])
+            else:
+                self.load_formats(values["video"], values["muxers"])
             self.status.clear()
         elif kind == "cancelled":
             self.status.setText(tr('Отменено'))

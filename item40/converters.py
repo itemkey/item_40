@@ -381,6 +381,13 @@ def convert_file(source, target, work, root, emit, cancel, options):
         return [convert(staged, output, duration, folder, emit, cancel, options=options)]
     if target.engine in {"image", "image_pdf", "animation", "ocr"}:
         return image_convert(source, target, work, root, emit, cancel, options)
+    if target.engine == "social_photo":
+        from .social_photos import export_photo, photo_profiles
+
+        profile = photo_profiles()[target.parameter]
+        output = work / f"output.{profile.extension}"
+        export_photo(source, profile, output, cancel, **options)
+        return [output]
     if target.engine == "pdf":
         return pdf_convert(source, target, work, root, emit, cancel, options)
     if target.engine in {"office", "slides"}:
@@ -465,7 +472,10 @@ def convert_worker(root, requests, work, output, events, cancel):
             try:
                 files = convert_file(source, target, task_work, root, emit, cancel, options)
                 check_cancel(cancel)
-                result = publish_files(files, source, output)
+                name = Path(source)
+                if target.engine == "social_photo":
+                    name = name.with_stem(f"{name.stem}_{target.parameter}")
+                result = publish_files(files, name, output)
                 emit("saved", path=source, result=result)
             except (ValueError, RuntimeError, OSError) as error:
                 detail = str(error)
